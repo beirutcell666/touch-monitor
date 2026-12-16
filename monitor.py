@@ -13,8 +13,8 @@ URL = "https://touch.com.lb/en/book-number"
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
 NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular").split(",")  # Regular,Categorized
 STATE = Path("seen.json")
-TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 
 NUM_RE = re.compile(r"(?<!\d)(03|70|71|76|78|79|81)[\s-]?(\d{3})[\s-]?(\d{3})(?!\d)")
 
