@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -11,19 +12,23 @@ from playwright.sync_api import sync_playwright
 
 URL = "https://touch.com.lb/en/book-number"
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
-NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular").split(",")  # Regular,Categorized
+NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular").split(",")
 STATE = Path("seen.json")
-TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
+TOKEN = "".join(os.environ["TELEGRAM_BOT_TOKEN"].split())
+CHAT_ID = "".join(os.environ["TELEGRAM_CHAT_ID"].split())
 
 NUM_RE = re.compile(r"(?<!\d)(03|70|71|76|78|79|81)[\s-]?(\d{3})[\s-]?(\d{3})(?!\d)")
 
 
 def telegram(text: str) -> None:
     data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": text}).encode()
-    urllib.request.urlopen(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=data, timeout=30
-    )
+    try:
+        urllib.request.urlopen(
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=data, timeout=30
+        )
+    except urllib.error.HTTPError as e:
+        print("Telegram error:", e.code, e.read().decode(), file=sys.stderr)
+        raise
 
 
 def scrape() -> set[str]:
@@ -37,8 +42,7 @@ def scrape() -> set[str]:
                 try:
                     page.get_by_label(ntype, exact=False).first.check(timeout=3000)
                 except Exception:
-                    pass  # radio may already be selected / different markup
-                # choose prefix: native <select> first, custom dropdown as fallback
+                    pass
                 try:
                     page.locator("select").first.select_option(label=prefix, timeout=3000)
                 except Exception:
