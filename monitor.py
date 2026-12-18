@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 URL = "https://touch.com.lb/en/book-number"
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
-NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular").split(",")
+NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular,Categorized").split(",")  # Regular,Categorized
 STATE = Path("seen.json")
 TOKEN = "".join(os.environ["TELEGRAM_BOT_TOKEN"].split())
 CHAT_ID = "".join(os.environ["TELEGRAM_CHAT_ID"].split())
@@ -31,32 +31,60 @@ def telegram(text: str) -> None:
         raise
 
 
+def pick_prefix(page, prefix: str) -> bool:
+    try:
+        page.locator("select").first.select_option(label=prefix, timeout=3000)
+        return True
+    except Exception:
+        pass
+    try:
+        page.get_by_text("Choose a number").first.click(timeout=3000)
+        page.get_by_text(prefix, exact=True).first.click(timeout=3000)
+        return True
+    except Exception:
+        return False
+
+
 def scrape() -> set[str]:
     found: set[str] = set()
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 1280, "height": 2000})
         for ntype in NUMBER_TYPES:
             for prefix in PREFIXES:
-                page.goto(URL, wait_until="networkidle")
                 try:
-                    page.get_by_label(ntype, exact=False).first.check(timeout=3000)
-                except Exception:
-                    pass
-                try:
-                    page.locator("select").first.select_option(label=prefix, timeout=3000)
-                except Exception:
-                    page.get_by_text("Choose a number").first.click()
-                    page.get_by_text(prefix, exact=True).first.click()
-                page.get_by_role("button", name=re.compile("search", re.I)).first.click()
-                page.wait_for_load_state("networkidle")
-                page.wait_for_timeout(1500)
-                text = page.inner_text("body")
-                nums = {"".join(m.groups()) for m in NUM_RE.finditer(text)}
-                print(f"{ntype} {prefix}: {len(nums)} numbers")
-                if not nums:
-                    page.screenshot(path=f"debug-{ntype}-{prefix}.png", full_page=True)
-                found |= nums
+                    page.goto(URL, wait_until="networkidle")
+                    try:
+                        page.get_by_label(ntype, exact=False).first.check(timeout=3000)
+                    except Exception:
+                        try:
+                            page.get_by_text(ntype, exact=True).first.click(timeout=3000)
+                        except Exception:
+                            pass
+                    page.wait_for_timeout(1000)
+                    has_prefix = pick_prefix(page, prefix)
+                    try:
+                        page.get_by_role(
+                            "button", name=re.compile("search", re.I)
+                        ).first.click(timeout=3000)
+                    except Exception:
+                        pass
+                    page.wait_for_load_state("networkidle")
+                    page.wait_for_timeout(1500)
+                    text = page.inner_text("body")
+                    nums = {"".join(m.groups()) for m in NUM_RE.finditer(text)}
+                    print(f"{ntype} {prefix}: {len(nums)} numbers (prefix picked: {has_prefix})")
+                    if ntype != "Regular":
+                        print(f"--- page text ({ntype} {prefix}) ---")
+                        print(text[:1500])
+                    if not nums or ntype != "Regular":
+                        page.screenshot(path=f"debug-{ntype}-{prefix}.png", full_page=True)
+                    found |= nums
+                    if not has_prefix and ntype != "Regular":
+                        break  # no prefix selector on this tab; one pass is enough
+                except Exception as e:
+                    print(f"{ntype} {prefix}: FAILED {e}")
+                    continue
         browser.close()
     return found
 
