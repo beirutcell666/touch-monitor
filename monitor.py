@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,7 +23,9 @@ NUM_RE = re.compile(r"(?<!\d)(03|70|71|76|78|79|81)[\s-]?(\d{3})[\s-]?(\d{3})(?!
 
 
 def telegram(text: str) -> None:
-    data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": text}).encode()
+    data = urllib.parse.urlencode(
+        {"chat_id": CHAT_ID, "text": text, "disable_web_page_preview": "true"}
+    ).encode()
     try:
         urllib.request.urlopen(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=data, timeout=30
@@ -128,6 +131,22 @@ def scrape() -> dict[str, str]:
     return found
 
 
+def send_long(header: str, lines: list[str], footer: str) -> None:
+    """Send all lines, split into several Telegram messages (limit is 4096 chars)."""
+    chunks, cur = [], header
+    for line in lines:
+        if len(cur) + len(line) + 1 > 3500:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur + "\n\n" + footer)
+    for i, c in enumerate(chunks):
+        if len(chunks) > 1:
+            c = f"({i + 1}/{len(chunks)})\n" + c
+        telegram(c)
+        time.sleep(1)
+
+
 def main() -> None:
     current = scrape()
     first_run = not STATE.exists()
@@ -137,12 +156,8 @@ def main() -> None:
     if first_run:
         telegram(f"✅ Touch monitor started. Baseline saved: {len(current)} numbers.")
     elif new:
-        shown = new[:50]
-        lines = [f"{n} ({current[n]})" for n in shown]
-        msg = f"🆕 {len(new)} new Touch number(s):\n" + "\n".join(lines)
-        if len(new) > 50:
-            msg += f"\n…and {len(new) - 50} more"
-        telegram(msg + f"\n\n{URL}")
+        lines = [f"{n} ({current[n]})" for n in new]
+        send_long(f"🆕 {len(new)} new Touch number(s):", lines, URL)
 
     STATE.write_text(json.dumps(sorted(seen | set(current))))
     if not current:
