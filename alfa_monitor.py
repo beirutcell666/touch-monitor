@@ -37,6 +37,27 @@ def telegram(text: str) -> None:
         raise
 
 
+WA_PHONE = "".join(os.environ.get("WHATSAPP_PHONE", "").split())
+WA_KEY = "".join(os.environ.get("WHATSAPP_APIKEY", "").split())
+
+
+def whatsapp(text: str) -> None:
+    """Optional copy of the alert to WhatsApp via CallMeBot. Never breaks the run."""
+    if not WA_PHONE or not WA_KEY:
+        return
+    try:
+        q = urllib.parse.urlencode({"phone": WA_PHONE, "text": text, "apikey": WA_KEY})
+        urllib.request.urlopen(f"https://api.callmebot.com/whatsapp.php?{q}", timeout=30)
+        print("WhatsApp sent")
+    except Exception as e:
+        print("WhatsApp failed:", e, file=sys.stderr)
+
+
+def notify(text: str) -> None:
+    telegram(text)
+    whatsapp(text)
+
+
 def extract(text: str) -> dict[str, str]:
     """Numbers appear as a line with 8 digits, followed by a label line (Regular / tier)."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -104,95 +125,4 @@ def choose_prefix(page, prefix: str) -> bool:
 
 def scrape() -> dict[str, str]:
     found: dict[str, str] = {}
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 430, "height": 2000})
-        for tab in TABS:
-            try:
-                page.goto(f"{BASE}?tab={tab}", wait_until="networkidle")
-                page.wait_for_timeout(2500)
-                load_all(page)
-                text = page.inner_text("body")
-                nums = extract(text)
-                print(f"{tab}: {len(nums)} numbers (default view)")
-                print(f"--- page text ({tab}) ---")
-                print(text[:500])
-                page.screenshot(path=f"debug-alfa-{tab}.png", full_page=False)
-                for n, label in nums.items():
-                    found.setdefault(n, label or tab)
-
-                if tab == "categorized":
-                    for cat in CATEGORIES:
-                        if not set_select(page, cat) and not (
-                            cat == "Golden" and set_select(page, "Gold")
-                        ):
-                            print(f"categorized {cat}: could not pick category")
-                            continue
-                        load_all(page, 15)
-                        n1 = extract(page.inner_text("body"))
-                        print(f"categorized {cat}: {len(n1)} numbers")
-                        for n, label in n1.items():
-                            found.setdefault(n, label or cat)
-                        for prefix in CAT_PREFIXES:
-                            if not choose_prefix(page, prefix):
-                                continue
-                            load_all(page, 10)
-                            n2 = extract(page.inner_text("body"))
-                            print(f"categorized {cat} {prefix}: {len(n2)} numbers")
-                            for n, label in n2.items():
-                                found.setdefault(n, label or cat)
-                        set_select(page, "Prefix")  # reset prefix before next category
-                elif PREFIX_LOOP:
-                    for prefix in PREFIXES:
-                        if not choose_prefix(page, prefix):
-                            print(f"{tab} {prefix}: could not pick prefix")
-                            continue
-                        load_all(page, 15)
-                        n2 = extract(page.inner_text("body"))
-                        print(f"{tab} {prefix}: {len(n2)} numbers")
-                        for n, label in n2.items():
-                            found.setdefault(n, label or tab)
-            except Exception as e:
-                print(f"{tab}: FAILED {e}")
-        browser.close()
-    return found
-
-
-def send_long(header: str, lines: list[str], footer: str) -> None:
-    """Send all lines, split into several Telegram messages (limit is 4096 chars)."""
-    chunks, cur = [], header
-    for line in lines:
-        if len(cur) + len(line) + 1 > 3500:
-            chunks.append(cur)
-            cur = ""
-        cur += ("\n" if cur else "") + line
-    chunks.append(cur + "\n\n" + footer)
-    for i, c in enumerate(chunks):
-        if len(chunks) > 1:
-            c = f"({i + 1}/{len(chunks)})\n" + c
-        telegram(c)
-        time.sleep(1)
-
-
-def main() -> None:
-    current = scrape()
-    print(f"TOTAL numbers found: {len(current)}")
-    seen = set(json.loads(STATE.read_text())) if STATE.exists() else set()
-    first_run = not seen
-    new = sorted(set(current) - seen)
-
-    if first_run:
-        if current:
-            telegram(f"✅ Alfa monitor started. Baseline saved: {len(current)} numbers.")
-    elif new:
-        lines = [f"{n} ({current[n]})" for n in new]
-        send_long(f"🆕 {len(new)} new Alfa number(s):", lines, BASE)
-
-    if current:
-        STATE.write_text(json.dumps(sorted(seen | set(current))))
-    else:
-        print("WARNING: no numbers found; see debug files", file=sys.stderr)
-
-
-if __name__ == "__main__":
-    main()
+    with sync
