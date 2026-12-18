@@ -35,6 +35,27 @@ def telegram(text: str) -> None:
         raise
 
 
+WA_PHONE = "".join(os.environ.get("WHATSAPP_PHONE", "").split())
+WA_KEY = "".join(os.environ.get("WHATSAPP_APIKEY", "").split())
+
+
+def whatsapp(text: str) -> None:
+    """Optional copy of the alert to WhatsApp via CallMeBot. Never breaks the run."""
+    if not WA_PHONE or not WA_KEY:
+        return
+    try:
+        q = urllib.parse.urlencode({"phone": WA_PHONE, "text": text, "apikey": WA_KEY})
+        urllib.request.urlopen(f"https://api.callmebot.com/whatsapp.php?{q}", timeout=30)
+        print("WhatsApp sent")
+    except Exception as e:
+        print("WhatsApp failed:", e, file=sys.stderr)
+
+
+def notify(text: str) -> None:
+    telegram(text)
+    whatsapp(text)
+
+
 def pick_prefix(page, prefix: str) -> bool:
     try:
         page.locator("select").first.select_option(label=prefix, timeout=3000)
@@ -145,24 +166,12 @@ def send_long(header: str, lines: list[str], footer: str) -> None:
             c = f"({i + 1}/{len(chunks)})\n" + c
         telegram(c)
         time.sleep(1)
+    # WhatsApp: one short message (first 40 numbers); full list stays on Telegram
+    wa = header + "\n" + "\n".join(lines[:40])
+    if len(lines) > 40:
+        wa += f"\n...and {len(lines) - 40} more (full list on Telegram)"
+    whatsapp(wa)
 
 
 def main() -> None:
     current = scrape()
-    first_run = not STATE.exists()
-    seen = set(json.loads(STATE.read_text())) if not first_run else set()
-    new = sorted(set(current) - seen)
-
-    if first_run:
-        telegram(f"✅ Touch monitor started. Baseline saved: {len(current)} numbers.")
-    elif new:
-        lines = [f"{n} ({current[n]})" for n in new]
-        send_long(f"🆕 {len(new)} new Touch number(s):", lines, URL)
-
-    STATE.write_text(json.dumps(sorted(seen | set(current))))
-    if not current:
-        print("WARNING: no numbers found; see debug screenshots", file=sys.stderr)
-
-
-if __name__ == "__main__":
-    main()
