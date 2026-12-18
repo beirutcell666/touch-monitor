@@ -1,4 +1,4 @@
-"""Watch Alfa 'Pick your number' (Regular + Categorized tiers) and send new numbers to Telegram."""
+"""Watch Alfa estore 'Pick Your Number' (Regular + Categorized) and send new numbers to Telegram."""
 import json
 import os
 import re
@@ -10,16 +10,15 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-URL = "https://alfa.com.lb/en/pick-your-line/pickline"
-PLANS = os.environ.get("ALFA_PLANS", "Prepaid").split(",")  # Prepaid,Postpaid
+BASE = "https://estore.alfa.com.lb/pick-your-number"
+TABS = os.environ.get("ALFA_TABS", "regular,categorized").split(",")
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
-NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular,Categorized").split(",")
-TIERS = os.environ.get("TIERS", "Chrome,Bronze,Silver,Gold,Diamond B,Diamond A").split(",")
+PREFIX_LOOP = os.environ.get("ALFA_PREFIX_LOOP", "1") == "1"
 STATE = Path("seen_alfa.json")
 TOKEN = "".join(os.environ["TELEGRAM_BOT_TOKEN"].split())
 CHAT_ID = "".join(os.environ["TELEGRAM_CHAT_ID"].split())
 
-NUM_RE = re.compile(r"(?<!\d)(03|70|71|76|78|79|81)[\s/-]?(\d{3})[\s-]?(\d{3})(?!\d)")
+NUM_LINE = re.compile(r"^(03|70|71|76|78|79|81)\d{6}$")
 
 
 def telegram(text: str) -> None:
@@ -33,110 +32,91 @@ def telegram(text: str) -> None:
         raise
 
 
-def click_label(page, label: str, regex: bool = False) -> bool:
+def extract(text: str) -> dict[str, str]:
+    """Numbers appear as a line with 8 digits, followed by a label line (Regular / tier)."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    out: dict[str, str] = {}
+    for i, ln in enumerate(lines):
+        compact = ln.replace(" ", "")
+        if NUM_LINE.match(compact):
+            label = lines[i + 1] if i + 1 < len(lines) else ""
+            if NUM_LINE.match(label.replace(" ", "")) or len(label) > 25:
+                label = ""
+            out[compact] = label
+    return out
+
+
+def load_all(page, max_rounds: int = 25) -> None:
+    """Scroll and press 'load more' buttons until the page stops growing."""
+    page.mouse.move(400, 900)
+    last = -1
+    for _ in range(max_rounds):
+        try:
+            page.get_by_role(
+                "button", name=re.compile(r"(load|show|view) more", re.I)
+            ).first.click(timeout=800)
+        except Exception:
+            pass
+        page.mouse.wheel(0, 3000)
+        page.wait_for_timeout(500)
+        count = len(extract(page.inner_text("body")))
+        if count == last:
+            break
+        last = count
+
+
+def choose_prefix(page, prefix: str) -> bool:
     try:
-        target = re.compile(rf"^\s*{label}\s*$", re.I) if regex else label
-        page.get_by_text(target, exact=not regex).first.click(timeout=3000)
-        page.wait_for_timeout(800)
+        page.get_by_text("Prefix", exact=True).first.click(timeout=3000)
+        page.wait_for_timeout(500)
+        try:
+            page.get_by_role("option", name=prefix, exact=True).first.click(timeout=2000)
+        except Exception:
+            page.get_by_text(prefix, exact=True).first.click(timeout=2000)
+        page.wait_for_timeout(1200)
         return True
     except Exception:
         return False
-
-
-def pick_prefix(page, prefix: str) -> bool:
-    try:
-        page.locator("select").first.select_option(label=prefix, timeout=3000)
-        return True
-    except Exception:
-        pass
-    for opener in ("Choose a number", "Select prefix", "Prefix"):
-        try:
-            page.get_by_text(opener).first.click(timeout=2000)
-            page.get_by_text(prefix, exact=True).first.click(timeout=3000)
-            return True
-        except Exception:
-            continue
-    return False
-
-
-def run_search(page, plan: str, ntype: str, tier: str = "", prefix: str = ""):
-    page.goto(URL, wait_until="networkidle")
-    page.wait_for_timeout(1500)
-    if plan:
-        click_label(page, plan)
-    click_label(page, ntype)
-    if tier:
-        pat = "Gold(en)?" if tier.lower() == "gold" else re.escape(tier)
-        if not click_label(page, pat, regex=True):
-            print(f"could not click tier {tier}")
-    picked = pick_prefix(page, prefix) if prefix else False
-    try:
-        page.get_by_role("button", name=re.compile("search", re.I)).first.click(timeout=3000)
-    except Exception:
-        pass
-    for _ in range(4):
-        page.mouse.wheel(0, 2000)
-        page.wait_for_timeout(400)
-    page.wait_for_load_state("networkidle")
-    page.wait_for_timeout(1500)
-    text = page.inner_text("body")
-    nums = {"".join(m.groups()) for m in NUM_RE.finditer(text)}
-    return text, nums, picked
 
 
 def scrape() -> dict[str, str]:
     found: dict[str, str] = {}
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 2000})
-        for plan in PLANS:
-            for ntype in NUMBER_TYPES:
-                if ntype == "Regular":
-                    for i, prefix in enumerate(PREFIXES):
-                        label = f"{plan} Regular {prefix}"
-                        try:
-                            text, nums, picked = run_search(page, plan, ntype, "", prefix)
-                            print(f"{label}: {len(nums)} numbers (prefix picked: {picked})")
-                            if i == 0 or not nums:
-                                print(f"--- page text ({label}) ---")
-                                print(text[:600])
-                                page.screenshot(
-                                    path=f"debug-alfa-{plan}-Regular-{prefix}.png", full_page=True
-                                )
-                            for n in nums:
-                                found.setdefault(n, f"{plan} Regular")
-                        except Exception as e:
-                            print(f"{label}: FAILED {e}")
-                else:
-                    for tier in TIERS:
-                        label = f"{plan} {ntype} {tier}"
-                        try:
-                            text, nums, _ = run_search(page, plan, ntype, tier)
-                            used_prefix = False
-                            if not nums:
-                                for prefix in PREFIXES:
-                                    text, n, picked = run_search(page, plan, ntype, tier, prefix)
-                                    nums |= n
-                                    used_prefix = True
-                                    if not picked:
-                                        break
-                            print(f"{label}: {len(nums)} numbers (prefix loop: {used_prefix})")
-                            print(f"--- page text ({label}) ---")
-                            print(text[:600])
-                            page.screenshot(
-                                path=f"debug-alfa-{plan}-{ntype}-{tier.replace(' ', '')}.png",
-                                full_page=True,
-                            )
-                            for n in nums:
-                                found.setdefault(n, f"{tier}")
-                        except Exception as e:
-                            print(f"{label}: FAILED {e}")
+        page = browser.new_page(viewport={"width": 430, "height": 2000})
+        for tab in TABS:
+            try:
+                page.goto(f"{BASE}?tab={tab}", wait_until="networkidle")
+                page.wait_for_timeout(2500)
+                load_all(page)
+                text = page.inner_text("body")
+                nums = extract(text)
+                print(f"{tab}: {len(nums)} numbers (default view)")
+                print(f"--- page text ({tab}) ---")
+                print(text[:700])
+                page.screenshot(path=f"debug-alfa-{tab}.png", full_page=False)
+                for n, label in nums.items():
+                    found.setdefault(n, label or tab)
+
+                if PREFIX_LOOP:
+                    for prefix in PREFIXES:
+                        if not choose_prefix(page, prefix):
+                            print(f"{tab} {prefix}: could not pick prefix")
+                            break
+                        load_all(page, 15)
+                        n2 = extract(page.inner_text("body"))
+                        print(f"{tab} {prefix}: {len(n2)} numbers")
+                        for n, label in n2.items():
+                            found.setdefault(n, label or tab)
+            except Exception as e:
+                print(f"{tab}: FAILED {e}")
         browser.close()
     return found
 
 
 def main() -> None:
     current = scrape()
+    print(f"TOTAL numbers found: {len(current)}")
     seen = set(json.loads(STATE.read_text())) if STATE.exists() else set()
     first_run = not seen
     new = sorted(set(current) - seen)
@@ -150,7 +130,7 @@ def main() -> None:
         msg = f"🆕 {len(new)} new Alfa number(s):\n" + "\n".join(lines)
         if len(new) > 50:
             msg += f"\n…and {len(new) - 50} more"
-        telegram(msg + f"\n\n{URL}")
+        telegram(msg + f"\n\n{BASE}")
 
     if current:
         STATE.write_text(json.dumps(sorted(seen | set(current))))
