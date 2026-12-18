@@ -15,6 +15,8 @@ BASE = "https://estore.alfa.com.lb/pick-your-number"
 TABS = os.environ.get("ALFA_TABS", "regular,categorized").split(",")
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
 PREFIX_LOOP = os.environ.get("ALFA_PREFIX_LOOP", "1") == "1"
+CATEGORIES = os.environ.get("ALFA_CATEGORIES", "Chrome,Bronze,Silver,Golden,Diamond B,Diamond A").split(",")
+CAT_PREFIXES = os.environ.get("ALFA_CAT_PREFIXES", "79,81,76,71,70,78,03").split(",")
 STATE = Path("seen_alfa.json")
 TOKEN = "".join(os.environ["TELEGRAM_BOT_TOKEN"].split())
 CHAT_ID = "".join(os.environ["TELEGRAM_CHAT_ID"].split())
@@ -68,7 +70,25 @@ def load_all(page, max_rounds: int = 25) -> None:
         last = count
 
 
+def set_select(page, wanted: str) -> bool:
+    """Pick an option in whichever native <select> contains it."""
+    try:
+        sels = page.locator("select")
+        for i in range(sels.count()):
+            sel = sels.nth(i)
+            opts = sel.evaluate("e => Array.from(e.options).map(o => o.textContent.trim())")
+            if wanted in opts:
+                sel.select_option(label=wanted, timeout=3000)
+                page.wait_for_timeout(1200)
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def choose_prefix(page, prefix: str) -> bool:
+    if set_select(page, prefix):
+        return True
     try:
         page.get_by_text("Prefix", exact=True).first.click(timeout=3000)
         page.wait_for_timeout(500)
@@ -96,16 +116,37 @@ def scrape() -> dict[str, str]:
                 nums = extract(text)
                 print(f"{tab}: {len(nums)} numbers (default view)")
                 print(f"--- page text ({tab}) ---")
-                print(text[:700])
+                print(text[:500])
                 page.screenshot(path=f"debug-alfa-{tab}.png", full_page=False)
                 for n, label in nums.items():
                     found.setdefault(n, label or tab)
 
-                if PREFIX_LOOP:
+                if tab == "categorized":
+                    for cat in CATEGORIES:
+                        if not set_select(page, cat) and not (
+                            cat == "Golden" and set_select(page, "Gold")
+                        ):
+                            print(f"categorized {cat}: could not pick category")
+                            continue
+                        load_all(page, 15)
+                        n1 = extract(page.inner_text("body"))
+                        print(f"categorized {cat}: {len(n1)} numbers")
+                        for n, label in n1.items():
+                            found.setdefault(n, label or cat)
+                        for prefix in CAT_PREFIXES:
+                            if not choose_prefix(page, prefix):
+                                continue
+                            load_all(page, 10)
+                            n2 = extract(page.inner_text("body"))
+                            print(f"categorized {cat} {prefix}: {len(n2)} numbers")
+                            for n, label in n2.items():
+                                found.setdefault(n, label or cat)
+                        set_select(page, "Prefix")  # reset prefix before next category
+                elif PREFIX_LOOP:
                     for prefix in PREFIXES:
                         if not choose_prefix(page, prefix):
                             print(f"{tab} {prefix}: could not pick prefix")
-                            break
+                            continue
                         load_all(page, 15)
                         n2 = extract(page.inner_text("body"))
                         print(f"{tab} {prefix}: {len(n2)} numbers")
