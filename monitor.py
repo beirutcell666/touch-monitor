@@ -1,4 +1,4 @@
-"""Watch touch.com.lb/en/book-number and send new numbers to Telegram."""
+"""Watch touch.com.lb/en/book-number (Regular + Categorized tiers) and send new numbers to Telegram."""
 import json
 import os
 import re
@@ -12,7 +12,8 @@ from playwright.sync_api import sync_playwright
 
 URL = "https://touch.com.lb/en/book-number"
 PREFIXES = os.environ.get("PREFIXES", "03,70,71,76,78,79,81").split(",")
-NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular,Categorized").split(",")  # Regular,Categorized
+NUMBER_TYPES = os.environ.get("NUMBER_TYPES", "Regular,Categorized").split(",")
+TIERS = os.environ.get("TIERS", "Chrome,Bronze,Silver,Gold,Diamond B,Diamond A").split(",")
 STATE = Path("seen.json")
 TOKEN = "".join(os.environ["TELEGRAM_BOT_TOKEN"].split())
 CHAT_ID = "".join(os.environ["TELEGRAM_CHAT_ID"].split())
@@ -45,46 +46,84 @@ def pick_prefix(page, prefix: str) -> bool:
         return False
 
 
-def scrape() -> set[str]:
-    found: set[str] = set()
+def select_type(page, ntype: str) -> None:
+    try:
+        page.get_by_label(ntype, exact=False).first.check(timeout=3000)
+    except Exception:
+        try:
+            page.get_by_text(ntype, exact=True).first.click(timeout=3000)
+        except Exception:
+            print(f"could not select type {ntype}")
+
+
+def click_tier(page, tier: str) -> None:
+    pat = "Gold(en)?" if tier.lower() == "gold" else re.escape(tier)
+    try:
+        page.get_by_text(re.compile(rf"^\s*{pat}\s*$", re.I)).first.click(timeout=3000)
+        page.wait_for_timeout(800)
+    except Exception:
+        print(f"could not click tier {tier}")
+
+
+def run_search(page, ntype: str, tier: str = "", prefix: str = ""):
+    page.goto(URL, wait_until="networkidle")
+    select_type(page, ntype)
+    page.wait_for_timeout(800)
+    if tier:
+        click_tier(page, tier)
+    picked = pick_prefix(page, prefix) if prefix else False
+    try:
+        page.get_by_role("button", name=re.compile("search", re.I)).first.click(timeout=3000)
+    except Exception:
+        pass
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1500)
+    text = page.inner_text("body")
+    nums = {"".join(m.groups()) for m in NUM_RE.finditer(text)}
+    return text, nums, picked
+
+
+def scrape() -> dict[str, str]:
+    found: dict[str, str] = {}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 2000})
         for ntype in NUMBER_TYPES:
-            for prefix in PREFIXES:
-                try:
-                    page.goto(URL, wait_until="networkidle")
+            if ntype == "Regular":
+                for prefix in PREFIXES:
                     try:
-                        page.get_by_label(ntype, exact=False).first.check(timeout=3000)
-                    except Exception:
-                        try:
-                            page.get_by_text(ntype, exact=True).first.click(timeout=3000)
-                        except Exception:
-                            pass
-                    page.wait_for_timeout(1000)
-                    has_prefix = pick_prefix(page, prefix)
+                        text, nums, picked = run_search(page, ntype, "", prefix)
+                        print(f"Regular {prefix}: {len(nums)} numbers")
+                        if not nums:
+                            page.screenshot(path=f"debug-Regular-{prefix}.png", full_page=True)
+                        for n in nums:
+                            found.setdefault(n, "Regular")
+                    except Exception as e:
+                        print(f"Regular {prefix}: FAILED {e}")
+            else:
+                for tier in TIERS:
+                    label = f"{ntype} {tier}"
                     try:
-                        page.get_by_role(
-                            "button", name=re.compile("search", re.I)
-                        ).first.click(timeout=3000)
-                    except Exception:
-                        pass
-                    page.wait_for_load_state("networkidle")
-                    page.wait_for_timeout(1500)
-                    text = page.inner_text("body")
-                    nums = {"".join(m.groups()) for m in NUM_RE.finditer(text)}
-                    print(f"{ntype} {prefix}: {len(nums)} numbers (prefix picked: {has_prefix})")
-                    if ntype != "Regular":
-                        print(f"--- page text ({ntype} {prefix}) ---")
-                        print(text[:1500])
-                    if not nums or ntype != "Regular":
-                        page.screenshot(path=f"debug-{ntype}-{prefix}.png", full_page=True)
-                    found |= nums
-                    if not has_prefix and ntype != "Regular":
-                        break  # no prefix selector on this tab; one pass is enough
-                except Exception as e:
-                    print(f"{ntype} {prefix}: FAILED {e}")
-                    continue
+                        text, nums, _ = run_search(page, ntype, tier)
+                        used_prefix = False
+                        if not nums:
+                            # results may need a prefix to be chosen first
+                            for prefix in PREFIXES:
+                                text, n, picked = run_search(page, ntype, tier, prefix)
+                                nums |= n
+                                used_prefix = True
+                                if not picked:
+                                    break
+                        print(f"{label}: {len(nums)} numbers (prefix loop: {used_prefix})")
+                        print(f"--- page text ({label}) ---")
+                        print(text[:600])
+                        page.screenshot(
+                            path=f"debug-{ntype}-{tier.replace(' ', '')}.png", full_page=True
+                        )
+                        for n in nums:
+                            found.setdefault(n, tier)
+                    except Exception as e:
+                        print(f"{label}: FAILED {e}")
         browser.close()
     return found
 
@@ -93,18 +132,19 @@ def main() -> None:
     current = scrape()
     first_run = not STATE.exists()
     seen = set(json.loads(STATE.read_text())) if not first_run else set()
-    new = sorted(current - seen)
+    new = sorted(set(current) - seen)
 
     if first_run:
         telegram(f"✅ Touch monitor started. Baseline saved: {len(current)} numbers.")
     elif new:
         shown = new[:50]
-        msg = f"🆕 {len(new)} new Touch number(s):\n" + "\n".join(shown)
+        lines = [f"{n} ({current[n]})" for n in shown]
+        msg = f"🆕 {len(new)} new Touch number(s):\n" + "\n".join(lines)
         if len(new) > 50:
             msg += f"\n…and {len(new) - 50} more"
         telegram(msg + f"\n\n{URL}")
 
-    STATE.write_text(json.dumps(sorted(seen | current)))
+    STATE.write_text(json.dumps(sorted(seen | set(current))))
     if not current:
         print("WARNING: no numbers found; see debug screenshots", file=sys.stderr)
 
