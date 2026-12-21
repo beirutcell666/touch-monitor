@@ -210,22 +210,63 @@ def send_long(header: str, lines: list[str], footer: str) -> None:
     whatsapp(wa)
 
 
+GONE_RUNS = int(os.environ.get("ALFA_GONE_RUNS", "2"))
+
+
+def load_state():
+    """State: {"seen": [...], "cat": {number: runs_missing}}. Old list ok."""
+    if not STATE.exists():
+        return set(), {}
+    data = json.loads(STATE.read_text())
+    if isinstance(data, list):
+        return set(data), {}
+    return set(data.get("seen", [])), dict(data.get("cat", {}))
+
+
+def save_state(seen: set, cat: dict) -> None:
+    data = {"seen": sorted(seen), "cat": cat}
+    STATE.write_text(json.dumps(data))
+
+
+def is_cat(label: str) -> bool:
+    return label.strip().lower() not in ("", "regular")
+
+
 def main() -> None:
     current = scrape()
     print(f"TOTAL numbers found: {len(current)}")
-    seen = set(json.loads(STATE.read_text())) if STATE.exists() else set()
+    seen, cat = load_state()
     first_run = not seen
     new = sorted(set(current) - seen)
 
+    # categorized numbers that left the site and came back
+    back = []
+    for n, label in current.items():
+        if is_cat(label):
+            if cat.get(n, 0) >= GONE_RUNS:
+                back.append(n)
+            cat[n] = 0
+    if current:
+        for n in list(cat):
+            if n not in current:
+                cat[n] = min(cat[n] + 1, 1000)
+
     if first_run:
         if current:
-            notify(f"✅ Alfa monitor started. Baseline saved: {len(current)} numbers.")
-    elif new:
-        lines = [f"{n} ({current[n]})" for n in new]
-        send_long(f"🆕 {len(new)} new Alfa number(s):", lines, BASE)
+            msg = f"✅ Alfa monitor started. Baseline saved: {len(current)} numbers."
+            notify(msg)
+    else:
+        if new:
+            lines = [f"{n} ({current[n]})" for n in new]
+            send_long(f"🆕 {len(new)} new Alfa number(s):", lines, BASE)
+        back = [n for n in back if n not in new]
+        if back:
+            lines = [f"{n} ({current[n]})" for n in sorted(back)]
+            head = f"🔁 {len(back)} categorized number(s) back on Alfa:"
+            send_long(head, lines, BASE)
 
     if current:
-        STATE.write_text(json.dumps(sorted(seen | set(current))))
+        save_state(seen | set(current), cat)
     else:
         print("WARNING: no numbers found; see debug files", file=sys.stderr)
 
