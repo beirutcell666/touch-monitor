@@ -109,4 +109,99 @@ def run_search(page, ntype: str, tier: str = "", prefix: str = ""):
 
 def scrape() -> dict[str, str]:
     found: dict[str, str] = {}
-    with sync_
+    pw = sync_playwright().start()
+    browser = pw.chromium.launch()
+    page = browser.new_page(viewport={"width": 1280, "height": 2000})
+    for ntype in NUMBER_TYPES:
+        if ntype == "Regular":
+            for prefix in PREFIXES:
+                try:
+                    text, nums, picked = run_search(page, ntype, "", prefix)
+                    print(f"Regular {prefix}: {len(nums)} numbers")
+                    if not nums:
+                        page.screenshot(path=f"debug-Regular-{prefix}.png", full_page=True)
+                    for n in nums:
+                        found.setdefault(n, "Regular")
+                except Exception as e:
+                    print(f"Regular {prefix}: FAILED {e}")
+        else:
+            for tier in TIERS:
+                label = f"{ntype} {tier}"
+                try:
+                    text, nums, _ = run_search(page, ntype, tier)
+                    used_prefix = False
+                    if not nums:
+                        # results may need a prefix to be chosen first
+                        for prefix in PREFIXES:
+                            text, n, picked = run_search(page, ntype, tier, prefix)
+                            nums |= n
+                            used_prefix = True
+                            if not picked:
+                                break
+                    print(f"{label}: {len(nums)} numbers (prefix loop: {used_prefix})")
+                    print(f"--- page text ({label}) ---")
+                    print(text[:600])
+                    page.screenshot(
+                        path=f"debug-{ntype}-{tier.replace(' ', '')}.png", full_page=True
+                    )
+                    for n in nums:
+                        found.setdefault(n, tier)
+                except Exception as e:
+                    print(f"{label}: FAILED {e}")
+    browser.close()
+    pw.stop()
+    return found
+
+
+def send_long(header: str, lines: list[str], footer: str) -> None:
+    """Send all lines, split into several Telegram messages (limit is 4096 chars)."""
+    chunks, cur = [], header
+    for line in lines:
+        if len(cur) + len(line) + 1 > 3500:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur + "\n\n" + footer)
+    for i, c in enumerate(chunks):
+        if len(chunks) > 1:
+            c = f"({i + 1}/{len(chunks)})\n" + c
+        telegram(c)
+        time.sleep(1)
+    # WhatsApp: one short message (first 40 numbers); full list stays on Telegram
+    wa = header + "\n" + "\n".join(lines[:40])
+    if len(lines) > 40:
+        wa += f"\n...and {len(lines) - 40} more (full list on Telegram)"
+    whatsapp(wa)
+
+
+GONE_RUNS = int(os.environ.get("TOUCH_GONE_RUNS", "2"))
+
+
+def load_state():
+    """State: {"seen": [...], "cat": {number: runs_missing}}. Old list ok."""
+    data = json.loads(STATE.read_text())
+    if isinstance(data, list):
+        return set(data), {}
+    return set(data.get("seen", [])), dict(data.get("cat", {}))
+
+
+def save_state(seen: set, cat: dict) -> None:
+    data = {"seen": sorted(seen), "cat": cat}
+    STATE.write_text(json.dumps(data))
+
+
+def is_cat(label: str) -> bool:
+    return label.strip().lower() not in ("", "regular")
+
+
+def main() -> None:
+    current = scrape()
+    first_run = not STATE.exists()
+    seen, cat = (set(), {}) if first_run else load_state()
+    new = sorted(set(current) - seen)
+
+    # categorized numbers that left the site and came back
+    back = []
+    for n, label in current.items():
+        if is_cat(label):
+            if cat.get(n, 0) >= G
