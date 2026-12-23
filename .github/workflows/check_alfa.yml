@@ -2,11 +2,15 @@ name: Alfa number monitor
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: alfa-monitor
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -25,6 +29,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
           WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
+          ALFA_TABS: categorized
         run: python alfa_monitor.py
       - name: Upload debug files
         if: always()
@@ -39,4 +44,4 @@ jobs:
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
           git add seen_alfa.json || true
-          git diff --staged --quiet || (git commit -m "update alfa seen numbers" && git pull --rebase && git push)
+          git diff --staged --quiet || (git commit -m "update alfa seen numbers" && for i in 1 2 3 4; do git pull --rebase && git push && break; sleep 5; done)
